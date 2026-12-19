@@ -1,0 +1,51 @@
+name: Kingfisher toolchain comparison on iOS 27.2
+on:
+  push:
+    branches: [ci/kf-xcode-272-273-on-ios272]
+permissions:
+  contents: read
+jobs:
+  ios:
+    name: Xcode ${{ matrix.xcode }} on iOS 27.2
+    runs-on: xcode-27
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {xcode: '27.2', build: '27B52'}
+          - {xcode: '27.3', build: '27C47'}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+      RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-27-2
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check toolchain, SDK and simulator
+        shell: bash
+        run: |
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode.txt"
+          grep -Fx 'Xcode ${{ matrix.xcode }}' "$RUNNER_TEMP/xcode.txt"
+          grep -Fx 'Build version ${{ matrix.build }}' "$RUNNER_TEMP/xcode.txt"
+          xcrun --sdk iphonesimulator --show-sdk-version
+          sysctl hw.memsize hw.ncpu vm.loadavg
+          xcrun simctl list runtimes --json | jq -e --arg id "$RUNTIME" '.runtimes[] | select(.isAvailable and .version=="27.2" and .identifier==$id and .buildversion=="24B8117") | {identifier,version,buildversion}'
+          xcrun simctl list devices available --json > "$RUNNER_TEMP/devices.json"
+          id=$(jq -er --arg rt "$RUNTIME" '[.devices[$rt][] | select(.deviceTypeIdentifier=="com.apple.CoreSimulator.SimDeviceType.iPhone-17" and .state=="Shutdown")][0].udid // empty' "$RUNNER_TEMP/devices.json")
+          echo "DESTINATION=platform=iOS Simulator,id=$id" >> "$GITHUB_ENV"
+      - name: Run the full suite with empty Derived Data
+        shell: bash
+        run: |
+          sysctl vm.loadavg vm.swapusage
+          time ruby fastlane/test_runner.rb
+          sysctl vm.loadavg vm.swapusage
+      - name: Verify the iOS version and device in the result
+        if: always()
+        shell: bash
+        run: |
+          shopt -s nullglob
+          results=(build/DerivedData/Logs/Test/*.xcresult)
+          (( ${#results[@]} > 0 )) || { echo 'No test result bundle.'; exit 1; }
+          xcrun xcresulttool get test-results summary --path "${results[${#results[@]}-1]}" | tee "$RUNNER_TEMP/summary.json"
+          jq -e '.passedTests > 0 and (.devicesAndConfigurations | length > 0) and all(.devicesAndConfigurations[]; .device.osVersion == "27.2" and .device.osBuildNumber == "24B8117" and .device.modelName == "iPhone 17")' "$RUNNER_TEMP/summary.json"
